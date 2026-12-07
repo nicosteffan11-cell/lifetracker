@@ -170,8 +170,34 @@
       transform: scale(1.05);
     }
 
+
+    /* ===== Habit-Modal (große Tap-Flächen) ===== */
+    .hm-chip {
+      min-height: 44px; min-width: 44px; padding: 0 14px; border-radius: 14px;
+      font-size: 15px; font-weight: 600; background: #f1f5f9; color: #475569;
+      border: 2px solid transparent; transition: all 150ms ease; white-space: nowrap;
+      display: inline-flex; align-items: center; justify-content: center;
+    }
+    .hm-chip:active { transform: scale(0.95); }
+    .hm-chip.active { background: #e0e7ff; color: #4338ca; border-color: #6366f1; }
+    .hm-tile {
+      min-height: 64px; padding: 10px 8px; border-radius: 16px; background: #f8fafc;
+      border: 2px solid #e2e8f0; text-align: center; transition: all 150ms ease;
+    }
+    .hm-tile .t1 { font-size: 22px; line-height: 1.1; }
+    .hm-tile .t2 { font-size: 13px; font-weight: 600; color: #475569; margin-top: 2px; }
+    .hm-tile.active { background: #eef2ff; border-color: #6366f1; }
+    .hm-tile.active .t2 { color: #4338ca; }
+    .hm-input {
+      width: 100%; min-height: 48px; padding: 10px 14px; border-radius: 14px;
+      border: 1px solid #e2e8f0; background: white; font-size: 16px;
+    }
+    .hm-input:focus { outline: none; box-shadow: 0 0 0 2px #818cf8; }
+    .hm-step-label { display: flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 700; color: #334155; margin-bottom: 8px; }
+    .hm-step-num { width: 22px; height: 22px; border-radius: 999px; background: linear-gradient(135deg,#6366f1,#8b5cf6); color: white; font-size: 12px; display: inline-flex; align-items: center; justify-content: center; }
+
     .emoji-pick {
-      width: 40px; height: 40px; border-radius: 10px;
+      width: 44px; height: 44px; border-radius: 10px;
       display: flex; align-items: center; justify-content: center;
       background: #f8fafc; border: 1px solid #e2e8f0;
       font-size: 20px; transition: all 150ms ease;
@@ -180,7 +206,7 @@
     .emoji-pick.active { background: #e0e7ff; border-color: #6366f1; }
 
     .color-pick {
-      width: 32px; height: 32px; border-radius: 999px;
+      width: 44px; height: 44px; border-radius: 999px;
       transition: all 150ms ease; cursor: pointer;
       border: 3px solid transparent;
     }
@@ -265,7 +291,7 @@
       </nav>
 
       <div class="mt-auto pt-6 text-xs text-slate-400">
-        <p>Version 0.3 · Schritt 3/6</p>
+        <p>Version 0.4 · Schritt 4/6</p>
       </div>
     </aside>
 
@@ -395,7 +421,7 @@
   const STORAGE_KEY = 'lifetracker_data';
 
   const DEFAULT_DATA = {
-    version: 1,
+    version: 2,
     user: {
       settings: {
         theme: 'light',
@@ -510,11 +536,22 @@
       }
       return out;
     }
+    // Migration v1 -> v2: Habits bekommen Rhythmus + Schrittgröße (abwärtskompatible Defaults)
+    function migrate(data) {
+      if (Array.isArray(data.habits)) {
+        for (const h of data.habits) {
+          if (!h.frequency || typeof h.frequency !== 'object') h.frequency = { type: 'daily', days: [], timesPerWeek: 3 };
+          if (!(Number(h.stepSize) > 0)) h.stepSize = 1;
+        }
+      }
+      if (!(data.version >= DEFAULT_DATA.version)) data.version = DEFAULT_DATA.version;
+      return data;
+    }
     function load() {
       try {
         const raw = localStorage.getItem(STORAGE_KEY);
         if (!raw) { save(DEFAULT_DATA); return structuredClone(DEFAULT_DATA); }
-        return deepMerge(JSON.parse(raw), DEFAULT_DATA);
+        return migrate(deepMerge(JSON.parse(raw), DEFAULT_DATA));
       } catch (err) {
         console.warn('Storage.load fehlgeschlagen', err);
         save(DEFAULT_DATA);
@@ -541,8 +578,11 @@
     function exportJSON() { return JSON.stringify(load(), null, 2); }
     function importJSON(s) {
       const parsed = JSON.parse(s);
-      if (typeof parsed !== 'object' || parsed === null || !('version' in parsed)) throw new Error('Ungültiges Datenformat: "version" Feld fehlt.');
-      const merged = deepMerge(parsed, DEFAULT_DATA);
+      if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed) || !('version' in parsed)) throw new Error('Ungültiges Datenformat: "version" Feld fehlt.');
+      if (parsed.habits !== undefined && !Array.isArray(parsed.habits)) throw new Error('Ungültiges Datenformat: "habits" muss eine Liste sein.');
+      if (parsed.meals !== undefined && !Array.isArray(parsed.meals)) throw new Error('Ungültiges Datenformat: "meals" muss eine Liste sein.');
+      if (parsed.habitLogs !== undefined && (typeof parsed.habitLogs !== 'object' || parsed.habitLogs === null || Array.isArray(parsed.habitLogs))) throw new Error('Ungültiges Datenformat: "habitLogs" muss ein Objekt sein.');
+      const merged = migrate(deepMerge(parsed, DEFAULT_DATA));
       save(merged); return merged;
     }
     function reset() { save(structuredClone(DEFAULT_DATA)); return structuredClone(DEFAULT_DATA); }
@@ -552,8 +592,15 @@
   /* ============================================
      HELPERS
      ============================================ */
+  // 'YYYY-MM-DD' lokal parsen (new Date('YYYY-MM-DD') wäre UTC -> Off-by-one)
+  function parseLocalDate(s) {
+    if (s instanceof Date) return new Date(s.getTime());
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(s));
+    if (m) return new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+    return new Date(s);
+  }
   function formatDate(date) {
-    const d = new Date(date);
+    const d = parseLocalDate(date);
     return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
   }
   function getToday() { return formatDate(new Date()); }
@@ -599,7 +646,7 @@
     return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   }
   function formatNiceDate(date) {
-    return new Date(date).toLocaleDateString('de-DE', { weekday:'long', day:'numeric', month:'long', year:'numeric' });
+    return parseLocalDate(date).toLocaleDateString('de-DE', { weekday:'long', day:'numeric', month:'long', year:'numeric' });
   }
   function isMilestone(n) { return n === 7 || n === 30 || n === 100 || n === 365; }
 
@@ -664,6 +711,46 @@
      HABITS MODULE
      ============================================ */
   const Habits = (() => {
+    function normalizeFrequency(f) {
+      f = f && typeof f === 'object' ? f : {};
+      const days = Array.isArray(f.days) ? [...new Set(f.days.map(Number).filter(d => Number.isInteger(d) && d >= 0 && d <= 6))].sort() : [];
+      let type = ['daily', 'weekdays', 'weekly'].includes(f.type) ? f.type : 'daily';
+      if (type === 'weekdays' && (days.length === 0 || days.length === 7)) type = 'daily';
+      const tpw = Math.min(7, Math.max(1, Math.round(Number(f.timesPerWeek)) || 3));
+      return { type, days, timesPerWeek: tpw };
+    }
+    function getFrequency(habit) { return normalizeFrequency(habit?.frequency); }
+    function getStep(habit) { const s = Number(habit?.stepSize); return s > 0 ? s : 1; }
+    function weekStart(date) {
+      const d = parseLocalDate(date); d.setHours(0, 0, 0, 0);
+      d.setDate(d.getDate() - ((d.getDay() + 6) % 7)); // Montag
+      return d;
+    }
+    // Anzahl erfüllter Tage in der Woche (Mo–So), die `date` enthält
+    function weekDoneCount(habit, date, logs) {
+      logs = logs || Storage.get('habitLogs') || {};
+      const d = weekStart(date); let n = 0;
+      for (let i = 0; i < 7; i++) {
+        if (isFulfilled(habit, logs[formatDate(d)]?.[habit.id])) n++;
+        d.setDate(d.getDate() + 1);
+      }
+      return n;
+    }
+    // Ist der Tag laut Rhythmus eingeplant? (daily/weekdays)
+    function isScheduled(habit, date) {
+      const f = getFrequency(habit);
+      if (f.type === 'weekdays') return f.days.includes(parseLocalDate(date).getDay());
+      return true;
+    }
+    // Fällig am Tag: täglich/Wochentage nach Plan; wöchentlich solange die Wochenquote offen ist (oder am Tag erledigt)
+    function isDue(habit, date, logs) {
+      const f = getFrequency(habit);
+      if (f.type !== 'weekly') return isScheduled(habit, date);
+      logs = logs || Storage.get('habitLogs') || {};
+      if (isFulfilled(habit, logs[formatDate(date)]?.[habit.id])) return true;
+      return weekDoneCount(habit, date, logs) < f.timesPerWeek;
+    }
+    function getDueToday() { return getAll().filter(h => isDue(h, getToday())); }
     function isFulfilled(habit, value) {
       if (value === undefined || value === null) return false;
       switch (habit.type) {
@@ -684,6 +771,8 @@
         color: habitObj.color || '#6366f1',
         target: habitObj.target ?? null,
         unit: habitObj.unit ?? null,
+        stepSize: Number(habitObj.stepSize) > 0 ? Number(habitObj.stepSize) : 1,
+        frequency: normalizeFrequency(habitObj.frequency),
         active: true,
         createdAt: getToday(),
         archivedAt: null
@@ -733,31 +822,65 @@
     function calculateStreak(habitId) {
       const habit = getById(habitId); if (!habit) return 0;
       const logs = Storage.get('habitLogs') || {};
-      const todayValue = logs[getToday()]?.[habitId];
-      let cursor = new Date();
-      if (!isFulfilled(habit, todayValue)) cursor.setDate(cursor.getDate() - 1);
+      const created = parseLocalDate(habit.createdAt || getToday()); created.setHours(0, 0, 0, 0);
+      const todayStr = getToday();
       let streak = 0;
-      const created = new Date(habit.createdAt);
-      while (true) {
-        if (cursor < created) break;
-        const v = logs[formatDate(cursor)]?.[habitId];
-        if (isFulfilled(habit, v)) { streak++; cursor.setDate(cursor.getDate()-1); }
-        else break;
+      if (getFrequency(habit).type === 'weekly') {
+        const need = getFrequency(habit).timesPerWeek;
+        const curWeek = formatDate(weekStart(todayStr));
+        const cursor = weekStart(todayStr);
+        const firstWeek = weekStart(created);
+        while (cursor >= firstWeek) {
+          if (weekDoneCount(habit, cursor, logs) >= need) streak++;
+          else if (formatDate(cursor) !== curWeek) break; // laufende Woche bricht nicht
+          cursor.setDate(cursor.getDate() - 7);
+        }
+        return streak;
+      }
+      const cursor = new Date(); cursor.setHours(0, 0, 0, 0);
+      while (cursor >= created) {
+        const ds = formatDate(cursor);
+        if (isScheduled(habit, cursor)) {
+          if (isFulfilled(habit, logs[ds]?.[habitId])) streak++;
+          else if (ds !== todayStr) break; // heute noch offen bricht nicht
+        } // nicht fälliger Tag: überspringen
+        cursor.setDate(cursor.getDate() - 1);
       }
       return streak;
     }
     function calculateLongestStreak(habitId) {
       const habit = getById(habitId); if (!habit) return 0;
       const logs = Storage.get('habitLogs') || {};
+      const created = parseLocalDate(habit.createdAt || getToday()); created.setHours(0, 0, 0, 0);
+      const todayStr = getToday();
       let longest = 0, current = 0;
-      const cursor = new Date(habit.createdAt);
-      const end = new Date();
+      if (getFrequency(habit).type === 'weekly') {
+        const need = getFrequency(habit).timesPerWeek;
+        const curWeek = formatDate(weekStart(todayStr));
+        const cursor = weekStart(created);
+        const end = weekStart(todayStr);
+        while (cursor <= end) {
+          if (weekDoneCount(habit, cursor, logs) >= need) { current++; if (current > longest) longest = current; }
+          else if (formatDate(cursor) !== curWeek) current = 0;
+          cursor.setDate(cursor.getDate() + 7);
+        }
+        return longest;
+      }
+      const cursor = new Date(created);
+      const end = new Date(); end.setHours(0, 0, 0, 0);
       while (cursor <= end) {
-        if (isFulfilled(habit, logs[formatDate(cursor)]?.[habitId])) { current++; if (current > longest) longest = current; }
-        else current = 0;
-        cursor.setDate(cursor.getDate()+1);
+        const ds = formatDate(cursor);
+        if (isScheduled(habit, cursor)) {
+          if (isFulfilled(habit, logs[ds]?.[habitId])) { current++; if (current > longest) longest = current; }
+          else if (ds !== todayStr) current = 0;
+        }
+        cursor.setDate(cursor.getDate() + 1);
       }
       return longest;
+    }
+    function streakUnit(habit, n) {
+      const weekly = getFrequency(habit).type === 'weekly';
+      return weekly ? (n === 1 ? 'Woche' : 'Wochen') : (n === 1 ? 'Tag' : 'Tage');
     }
     function isCompletedToday(habitId) {
       const habit = getById(habitId); if (!habit) return false;
@@ -772,7 +895,7 @@
       }
       return count;
     }
-    return { create, update, archive, unarchive, delete: remove, remove, getAll, getById, log, getLog, calculateStreak, calculateLongestStreak, isCompletedToday, applyTemplate, isFulfilled };
+    return { create, update, archive, unarchive, delete: remove, remove, getAll, getById, log, getLog, calculateStreak, calculateLongestStreak, isCompletedToday, applyTemplate, isFulfilled, normalizeFrequency, getFrequency, getStep, isDue, isScheduled, getDueToday, weekDoneCount, weekStart, streakUnit };
   })();
 
   /* ============================================
@@ -1085,16 +1208,19 @@
     `;
   }
 
-  function renderTodayHabitsHTML() {
-    const habits = Habits.getAll();
-    const total = habits.length;
-    const done = habits.filter(h => Habits.isCompletedToday(h.id)).length;
+  function habitRingHTML(instant = false) {
+    const due = Habits.getDueToday();
+    const total = due.length;
+    const done = due.filter(h => Habits.isCompletedToday(h.id)).length;
     const pct = total === 0 ? 0 : Math.round((done/total)*100);
-
     const r = 54, c = 2*Math.PI*r;
     const offset = c - (pct/100)*c;
-
-    const ringHTML = `
+    const hasAny = Habits.getAll().length > 0;
+    const headline = total === 0
+      ? (hasAny ? 'Heute nichts fällig' : 'Noch keine Habits')
+      : (done === total ? '🎉 Alles erledigt!' : `${total - done} ${total - done === 1 ? 'Habit' : 'Habits'} offen`);
+    const sub = total > 0 ? 'Weiter so — du hast das im Griff.' : (hasAny ? 'Genieß den freien Tag 🌿' : 'Gleich loslegen 👇');
+    return `
       <div class="bg-white/85 backdrop-blur rounded-2xl shadow-card p-5 mb-5 flex items-center gap-5">
         <div class="relative shrink-0">
           <svg width="130" height="130" viewBox="0 0 130 130">
@@ -1109,7 +1235,7 @@
               stroke="url(#ringGrad)" stroke-width="12" fill="none"
               stroke-linecap="round"
               stroke-dasharray="${c.toFixed(2)}"
-              stroke-dashoffset="${c.toFixed(2)}"
+              stroke-dashoffset="${(instant ? offset : c).toFixed(2)}"
               data-target-offset="${offset.toFixed(2)}"
               transform="rotate(-90 65 65)"
               style="transition: stroke-dashoffset 1100ms cubic-bezier(0.34,1.56,0.64,1);"/>
@@ -1121,16 +1247,19 @@
         </div>
         <div class="flex-1 min-w-0">
           <p class="text-sm text-slate-500">Tagesfortschritt Habits</p>
-          <p class="text-lg font-semibold">${total === 0 ? 'Noch keine Habits' : (done === total && total > 0 ? '🎉 Alles erledigt!' : `${total - done} ${total - done === 1 ? 'Habit' : 'Habits'} offen`)}</p>
-          <p class="text-xs text-slate-400 mt-1">${total > 0 ? 'Weiter so — du hast das im Griff.' : 'Gleich loslegen 👇'}</p>
+          <p class="text-lg font-semibold">${headline}</p>
+          <p class="text-xs text-slate-400 mt-1">${sub}</p>
         </div>
       </div>
     `;
+  }
 
-    // Streaks
+  function habitStreaksHTML() {
+    const habits = Habits.getAll();
     const streakCards = habits.map(h => ({ h, s: Habits.calculateStreak(h.id) }))
       .filter(x => x.s >= 2).sort((a,b) => b.s - a.s);
-    const streakHTML = streakCards.length === 0 ? '' : `
+    if (streakCards.length === 0) return '';
+    return `
       <div class="mb-5">
         <p class="text-xs uppercase tracking-wider text-slate-500 font-semibold mb-2 px-1">🔥 Aktive Streaks</p>
         <div class="flex gap-3 overflow-x-auto no-scrollbar pb-1 -mx-1 px-1">
@@ -1139,16 +1268,46 @@
               <div class="w-9 h-9 rounded-xl flex items-center justify-center text-lg" style="background:${h.color}22;">${h.icon}</div>
               <div class="min-w-0">
                 <p class="text-xs font-medium truncate" style="max-width:100px;">${escapeHTML(h.name)}</p>
-                <p class="text-xs text-slate-500">🔥 ${s} ${s === 1 ? 'Tag' : 'Tage'}</p>
+                <p class="text-xs text-slate-500">🔥 ${s} ${Habits.streakUnit(h, s)}</p>
               </div>
             </div>
           `).join('')}
         </div>
       </div>
     `;
+  }
 
+  function habitListHTML() {
+    const habits = Habits.getAll();
+    const today = getToday();
+    const due = habits.filter(h => Habits.isDue(h, today));
+    const off = habits.filter(h => !Habits.isDue(h, today));
+    return due.map(h => habitCardHTML(h)).join('') +
+      (off.length === 0 ? '' : `
+        <p class="text-xs uppercase tracking-wider text-slate-400 font-semibold pt-2 px-1">Heute frei</p>
+        ${off.map(h => habitOffCardHTML(h)).join('')}
+      `);
+  }
+
+  function habitOffCardHTML(h) {
+    const f = Habits.getFrequency(h);
+    const info = f.type === 'weekly'
+      ? `Wochenziel erreicht ✓ ${Habits.weekDoneCount(h, getToday())}/${f.timesPerWeek}`
+      : `Nicht fällig · ${frequencyLabel(h)}`;
+    return `
+      <div class="habit-card habit-off relative bg-white/60 rounded-2xl border-2 border-transparent p-3 flex items-center gap-3 opacity-70" data-habit-id="${h.id}" data-due="0">
+        <div class="w-10 h-10 rounded-xl flex items-center justify-center text-lg shrink-0" style="background:${h.color}22;">${h.icon}</div>
+        <div class="min-w-0">
+          <p class="font-medium text-sm truncate">${escapeHTML(h.name)}</p>
+          <p class="text-xs text-slate-400">${info}</p>
+        </div>
+      </div>`;
+  }
+
+  function renderTodayHabitsHTML() {
+    const habits = Habits.getAll();
     let body;
-    if (total === 0) {
+    if (habits.length === 0) {
       body = `
         <div class="bg-white/85 backdrop-blur rounded-2xl shadow-card p-8 text-center mb-6">
           <div class="text-5xl mb-3">🌱</div>
@@ -1161,10 +1320,9 @@
         </div>
       `;
     } else {
-      body = `<div class="space-y-3 mb-6">${habits.map(h => habitCardHTML(h)).join('')}</div>`;
+      body = `<div id="habitList" class="space-y-3 mb-6">${habitListHTML()}</div>`;
     }
-
-    return ringHTML + streakHTML + body;
+    return `<div id="habitRingWrap">${habitRingHTML()}</div><div id="habitStreakWrap">${habitStreaksHTML()}</div>${body}`;
   }
 
   function habitCardHTML(habit) {
@@ -1173,9 +1331,12 @@
     const done = Habits.isFulfilled(habit, value);
     const streak = Habits.calculateStreak(habit.id);
     const color = habit.color || '#6366f1';
+    const freq = Habits.getFrequency(habit);
     const streakBadge = streak >= 2
-      ? `<span class="text-xs px-2 py-0.5 rounded-full bg-amber-50 text-amber-700 font-medium ${isMilestone(streak)?'pulse-milestone':''}">🔥 ${streak}</span>`
+      ? `<span class="text-xs px-2 py-0.5 rounded-full bg-amber-50 text-amber-700 font-medium ${isMilestone(streak)?'pulse-milestone':''}">🔥 ${streak} ${Habits.streakUnit(habit, streak)}</span>`
       : '';
+    const weekInfo = freq.type === 'weekly'
+      ? `<p class="text-xs text-brand-600 font-medium mt-0.5">${Habits.weekDoneCount(habit, today)}/${freq.timesPerWeek} diese Woche</p>` : '';
 
     let interactive = '';
     if (habit.type === 'boolean' || habit.type === 'anti') {
@@ -1188,15 +1349,21 @@
     } else if (habit.type === 'quantitative') {
       const v = typeof value === 'number' ? value : 0;
       const target = habit.target || 1;
+      const step = Habits.getStep(habit);
       const pct = Math.min(100, Math.round((v/target)*100));
+      const quick = [2, 5].map(m => roundN(step * m, 2)).filter((q, i, arr) => q <= target && arr.indexOf(q) === i);
+      const quickBtns = (step < target ? quick.map(q =>
+        `<button class="habit-quick tap px-3 rounded-xl bg-brand-50 text-brand-700 text-sm font-semibold hover:bg-brand-100 transition-all" data-habit-id="${habit.id}" data-delta="${q}">+${q}</button>`).join('') : '')
+        + (!done ? `<button class="habit-fill tap px-3 rounded-xl bg-emerald-50 text-emerald-700 text-sm font-semibold hover:bg-emerald-100 transition-all" data-habit-id="${habit.id}" data-value="${target}">✓ Ziel</button>` : '');
       interactive = `
         <div class="mt-3">
           <div class="flex items-center gap-2">
-            <button class="stepper-btn habit-step" data-habit-id="${habit.id}" data-delta="-1">−</button>
-            <input type="number" inputmode="decimal" class="habit-input flex-1 px-3 py-2 rounded-xl border border-slate-200 bg-white text-center font-semibold focus:outline-none focus:ring-2 focus:ring-brand-400" data-habit-id="${habit.id}" value="${v}" min="0" />
-            <button class="stepper-btn habit-step" data-habit-id="${habit.id}" data-delta="1">+</button>
-            <span class="text-sm text-slate-500 w-16 text-right">/ ${target} ${escapeHTML(habit.unit||'')}</span>
+            <button class="stepper-btn tap habit-step" data-habit-id="${habit.id}" data-delta="${-step}">−</button>
+            <input type="number" inputmode="decimal" step="any" class="habit-input flex-1 min-w-0 px-3 py-2 rounded-xl border border-slate-200 bg-white text-center font-semibold text-base focus:outline-none focus:ring-2 focus:ring-brand-400" style="min-height:44px" data-habit-id="${habit.id}" value="${v}" min="0" />
+            <button class="stepper-btn tap habit-step" data-habit-id="${habit.id}" data-delta="${step}">+</button>
+            <span class="text-sm text-slate-500 w-20 text-right leading-tight">/ ${target} ${escapeHTML(habit.unit||'')}</span>
           </div>
+          ${quickBtns ? `<div class="flex flex-wrap gap-2 mt-2">${quickBtns}</div>` : ''}
           <div class="mt-2 h-2 bg-slate-100 rounded-full overflow-hidden">
             <div class="h-full rounded-full transition-all duration-500" style="width:${pct}%; background: linear-gradient(90deg, ${color}, ${color}cc);"></div>
           </div>
@@ -1211,7 +1378,7 @@
     }
 
     return `
-      <div class="habit-card relative bg-white rounded-2xl shadow-card border-2 border-transparent p-4 ${done?'done':''}" data-habit-id="${habit.id}">
+      <div class="habit-card relative bg-white rounded-2xl shadow-card border-2 border-transparent p-4 ${done?'done':''}" data-habit-id="${habit.id}" data-due="1">
         <div class="flex items-start gap-3 pr-8">
           <div class="w-11 h-11 rounded-xl flex items-center justify-center text-xl shrink-0" style="background:${color}22;">${habit.icon}</div>
           <div class="flex-1 min-w-0">
@@ -1219,7 +1386,8 @@
               <h3 class="font-semibold truncate">${escapeHTML(habit.name)}</h3>
               ${streakBadge}
             </div>
-            <p class="text-xs text-slate-400 mt-0.5">${habitTypeLabel(habit)}</p>
+            <p class="text-xs text-slate-400 mt-0.5">${escapeHTML(habitTypeLabel(habit))}</p>
+            ${weekInfo}
           </div>
         </div>
         ${interactive}
@@ -1227,14 +1395,30 @@
     `;
   }
 
-  function habitTypeLabel(h) {
-    switch (h.type) {
-      case 'boolean': return 'Ja/Nein';
-      case 'anti': return 'Anti-Habit';
-      case 'quantitative': return `Ziel: ${h.target} ${h.unit || ''}`.trim();
-      case 'scale': return `Skala 1-10 (Ziel ≥ ${h.target ?? '-'})`;
-      default: return '';
+  const WEEKDAY_SHORT = ['So','Mo','Di','Mi','Do','Fr','Sa']; // Index = Date.getDay()
+  const WEEKDAY_ORDER = [1,2,3,4,5,6,0]; // Anzeige Mo–So
+  function frequencyLabel(h) {
+    const f = Habits.getFrequency(h);
+    if (f.type === 'weekly') return `${f.timesPerWeek}× pro Woche`;
+    if (f.type === 'weekdays') {
+      const days = WEEKDAY_ORDER.filter(d => f.days.includes(d));
+      if (days.join() === '1,2,3,4,5') return 'Mo–Fr';
+      if (days.join() === '6,0') return 'Sa/So';
+      return days.map(d => WEEKDAY_SHORT[d]).join('/');
     }
+    return 'täglich';
+  }
+
+  function habitTypeLabel(h) {
+    let main;
+    switch (h.type) {
+      case 'boolean': main = 'Ja/Nein'; break;
+      case 'anti': main = 'Anti-Habit'; break;
+      case 'quantitative': main = `${h.target} ${h.unit || ''}`.trim(); break;
+      case 'scale': main = `Skala ≥ ${h.target ?? '-'}`; break;
+      default: main = '';
+    }
+    return `${main} · ${frequencyLabel(h)}`;
   }
 
   /* ===== Today: Nutrition Section ===== */
@@ -1377,42 +1561,85 @@
   function handleHabitLog(habitId, value, evt) {
     const habit = Habits.getById(habitId); if (!habit) return;
     const wasDone = Habits.isCompletedToday(habitId);
+    const inputWasFocused = document.activeElement?.classList?.contains('habit-input') && document.activeElement.dataset.habitId === habitId;
     Habits.log(habitId, getToday(), value);
     const isDone = Habits.isCompletedToday(habitId);
     if (!wasDone && isDone) {
       playPlop();
-      const rect = evt?.currentTarget?.getBoundingClientRect();
+      const el = evt?.currentTarget;
+      const rect = el && el.getBoundingClientRect ? el.getBoundingClientRect() : null;
       const x = rect ? rect.left + rect.width/2 : window.innerWidth/2;
       const y = rect ? rect.top + rect.height/2 : window.innerHeight/3;
       fireConfetti(x, y, 40);
       const streak = Habits.calculateStreak(habitId);
       if (isMilestone(streak)) {
-        showToast(`🎉 ${streak}-Tage-Streak: ${habit.name}!`, 'celebrate');
+        showToast(`🎉 ${streak}-${Habits.streakUnit(habit, streak)}-Streak: ${habit.name}!`, 'celebrate');
         fireConfetti(window.innerWidth/2, window.innerHeight/3, 80);
       }
     }
-    renderToday();
+    refreshHabitCard(habitId, inputWasFocused);
   }
 
-  function attachHabitCardHandlers() {
-    document.querySelectorAll('.habit-toggle').forEach(btn => btn.addEventListener('click', (e) => {
+  // Nur Ring + Streak-Leiste neu zeichnen (ohne Neuanimation)
+  function refreshHabitSummary() {
+    const ring = document.getElementById('habitRingWrap');
+    if (ring) ring.innerHTML = habitRingHTML(true);
+    const st = document.getElementById('habitStreakWrap');
+    if (st) st.innerHTML = habitStreaksHTML();
+  }
+
+  // Nur die betroffene Karte ersetzen; Fokus im Zahlenfeld bleibt erhalten
+  function refreshHabitCard(id, restoreFocus = false) {
+    const habit = Habits.getById(id);
+    const card = document.querySelector(`#habitList .habit-card[data-habit-id="${id}"]`);
+    if (!habit || !card) { renderToday(); return; }
+    const dueNow = Habits.isDue(habit, getToday());
+    if ((card.dataset.due === '1') !== dueNow) { // Fälligkeit hat sich geändert (Wochenziel erreicht) -> Liste neu aufbauen
+      const list = document.getElementById('habitList');
+      list.innerHTML = habitListHTML();
+      bindHabitCards(list);
+    } else {
+      const tmp = document.createElement('div');
+      tmp.innerHTML = habitCardHTML(habit).trim();
+      const fresh = tmp.firstElementChild;
+      card.replaceWith(fresh);
+      bindHabitCards(fresh);
+      if (restoreFocus) {
+        const inp = fresh.querySelector('.habit-input');
+        if (inp) inp.focus();
+      }
+    }
+    refreshHabitSummary();
+  }
+
+  function bindHabitCards(root) {
+    const q = (sel) => root.matches?.(sel) ? [root] : [];
+    const all = (sel) => [...q(sel), ...root.querySelectorAll(sel)];
+    all('.habit-toggle').forEach(btn => btn.addEventListener('click', (e) => {
       handleHabitLog(btn.dataset.habitId, btn.dataset.current === '1' ? false : true, e);
     }));
-    document.querySelectorAll('.habit-step').forEach(btn => btn.addEventListener('click', (e) => {
+    all('.habit-step, .habit-quick').forEach(btn => btn.addEventListener('click', (e) => {
       const id = btn.dataset.habitId;
       const cur = Number(Habits.getLog(id, getToday()) ?? 0);
-      handleHabitLog(id, Math.max(0, cur + parseInt(btn.dataset.delta, 10)), e);
+      handleHabitLog(id, Math.max(0, roundN(cur + Number(btn.dataset.delta), 2)), e);
     }));
-    document.querySelectorAll('.habit-input').forEach(inp => inp.addEventListener('change', (e) => {
+    all('.habit-fill').forEach(btn => btn.addEventListener('click', (e) => {
+      handleHabitLog(btn.dataset.habitId, Number(btn.dataset.value), e);
+    }));
+    all('.habit-input').forEach(inp => inp.addEventListener('change', (e) => {
       const val = inp.value === '' ? null : Number(inp.value);
       if (val !== null && (isNaN(val) || val < 0)) return;
       handleHabitLog(inp.dataset.habitId, val, e);
     }));
-    document.querySelectorAll('.habit-scale').forEach(btn => btn.addEventListener('click', (e) => {
+    all('.habit-scale').forEach(btn => btn.addEventListener('click', (e) => {
       const id = btn.dataset.habitId; const val = Number(btn.dataset.value);
       const cur = Habits.getLog(id, getToday());
       handleHabitLog(id, cur === val ? null : val, e);
     }));
+  }
+
+  function attachHabitCardHandlers() {
+    bindHabitCards(document.getElementById('todayContent'));
     const t = document.getElementById('emptyTemplatesBtn');
     if (t) t.addEventListener('click', () => openTemplatesModal());
     const c = document.getElementById('emptyCreateBtn');
@@ -1533,7 +1760,7 @@
         <div class="w-10 h-10 rounded-xl flex items-center justify-center text-lg shrink-0" style="background:${h.color}22;">${h.icon}</div>
         <div class="flex-1 min-w-0">
           <p class="font-medium truncate">${escapeHTML(h.name)}</p>
-          <p class="text-xs text-slate-400">${habitTypeLabel(h)} · längster Streak: ${longest}</p>
+          <p class="text-xs text-slate-400">${escapeHTML(habitTypeLabel(h))} · längster Streak: ${longest} ${Habits.streakUnit(h, longest)}</p>
         </div>
         <div class="flex items-center gap-1 shrink-0">
           <button data-action="edit" data-habit-id="${h.id}" class="tap p-2 rounded-lg hover:bg-slate-100 text-slate-500" title="Bearbeiten">✏️</button>
@@ -1584,104 +1811,196 @@
   /* ============================================
      MODAL — HABIT CREATE/EDIT
      ============================================ */
+  const HABIT_UNITS = [
+    { v: 'Min', l: 'Minuten' }, { v: 'Std', l: 'Stunden' }, { v: 'Seiten', l: 'Seiten' },
+    { v: 'Kapitel', l: 'Kapitel' }, { v: 'Wdh.', l: 'Wiederholungen' }, { v: 'Gläser', l: 'Gläser' },
+    { v: 'Liter', l: 'Liter' }, { v: 'Schritte', l: 'Schritte' }, { v: 'km', l: 'km' }, { v: 'Mal', l: 'Mal' }
+  ];
+  const UNIT_PRESETS = {
+    'Min': [5, 10, 15, 20, 30, 45, 60, 90], 'Std': [0.5, 1, 2, 4, 8], 'Seiten': [1, 4, 10, 20, 50],
+    'Kapitel': [1, 2, 3], 'Wdh.': [10, 20, 30, 50, 100], 'Gläser': [2, 4, 6, 8], 'Liter': [1, 1.5, 2, 3],
+    'Schritte': [5000, 8000, 10000, 15000], 'km': [1, 3, 5, 10], 'Mal': [1, 2, 3, 5], '_custom': [1, 5, 10, 20]
+  };
+  const UNIT_DEFAULT_STEP = { 'Min': 5, 'Wdh.': 5, 'Schritte': 1000 };
+
   function openHabitModal(habitId = null) {
     const editing = !!habitId;
     const existing = editing ? Habits.getById(habitId) : null;
-    const initial = existing || { name: '', type: 'boolean', icon: '✨', color: '#6366f1', target: null, unit: '' };
+    const ex = existing || { name: '', type: 'boolean', icon: '✨', color: '#6366f1', target: null, unit: '' };
+    const exFreq = Habits.getFrequency(ex);
+    const knownUnit = HABIT_UNITS.some(u => u.v === ex.unit);
 
+    const st = {
+      type: ex.type,
+      unit: ex.unit ? (knownUnit ? ex.unit : '_custom') : 'Min',
+      customUnit: ex.unit && !knownUnit ? ex.unit : '',
+      target: ex.target ?? '',
+      step: existing ? Habits.getStep(ex) : 5,
+      stepTouched: !!existing,
+      freq: exFreq.type, days: [...exFreq.days], tpw: exFreq.timesPerWeek,
+      icon: ex.icon || '✨', color: ex.color || '#6366f1'
+    };
+    if (!existing) st.target = '';
+
+    const label = (n, t) => `<div class="hm-step-label"><span class="hm-step-num">${n}</span>${t}</div>`;
     const html = `
-      <div class="p-6">
-        <div class="flex items-center justify-between mb-5">
+      <div class="p-5 pb-0">
+        <div class="flex items-center justify-between mb-4">
           <h3 class="text-xl font-bold">${editing ? 'Habit bearbeiten' : 'Neues Habit'}</h3>
-          <button class="modal-close tap p-2 rounded-lg hover:bg-slate-100">✕</button>
+          <button class="modal-close tap p-2 rounded-lg hover:bg-slate-100 text-lg">✕</button>
         </div>
-        <div class="space-y-4">
+        <div class="space-y-6">
           <div>
-            <label class="block text-xs font-semibold text-slate-600 mb-1.5">Name</label>
-            <input id="m-name" type="text" value="${escapeHTML(initial.name)}" placeholder="z.B. Meditieren"
-              class="w-full px-4 py-3 rounded-xl border border-slate-200 bg-white focus:outline-none focus:ring-2 focus:ring-brand-400" />
+            ${label(1, 'Name')}
+            <input id="m-name" type="text" value="${escapeHTML(ex.name)}" placeholder="z.B. Spanisch lernen" class="hm-input" autocomplete="off" />
           </div>
           <div>
-            <label class="block text-xs font-semibold text-slate-600 mb-1.5">Typ</label>
-            <select id="m-type" class="w-full px-4 py-3 rounded-xl border border-slate-200 bg-white focus:outline-none focus:ring-2 focus:ring-brand-400">
-              <option value="boolean" ${initial.type==='boolean'?'selected':''}>Ja / Nein</option>
-              <option value="quantitative" ${initial.type==='quantitative'?'selected':''}>Mit Zahl (z.B. 30 Min)</option>
-              <option value="anti" ${initial.type==='anti'?'selected':''}>Anti-Habit (etwas weglassen)</option>
-              <option value="scale" ${initial.type==='scale'?'selected':''}>Bewertung 1-10</option>
-            </select>
+            ${label(2, 'Art')}
+            <div class="grid grid-cols-4 gap-2" id="hm-types"></div>
           </div>
-          <div id="m-target-wrap" class="hidden">
-            <div class="grid grid-cols-2 gap-3">
-              <div>
-                <label class="block text-xs font-semibold text-slate-600 mb-1.5">Ziel</label>
-                <input id="m-target" type="number" min="0" value="${initial.target ?? ''}" class="w-full px-4 py-3 rounded-xl border border-slate-200 bg-white focus:outline-none focus:ring-2 focus:ring-brand-400" />
-              </div>
-              <div id="m-unit-wrap">
-                <label class="block text-xs font-semibold text-slate-600 mb-1.5">Einheit</label>
-                <input id="m-unit" type="text" value="${escapeHTML(initial.unit||'')}" placeholder="Min / Std / Seiten" class="w-full px-4 py-3 rounded-xl border border-slate-200 bg-white focus:outline-none focus:ring-2 focus:ring-brand-400" />
-              </div>
+          <div id="hm-goal" class="hidden">
+            ${label(3, 'Ziel')}
+            <div id="hm-unit-block">
+              <p class="text-xs text-slate-500 mb-2">Einheit</p>
+              <div class="flex flex-wrap gap-2" id="hm-units"></div>
+              <input id="m-unit-custom" type="text" maxlength="14" value="${escapeHTML(st.customUnit)}" placeholder="Eigene Einheit, z.B. Vokabeln" class="hm-input mt-2 hidden" />
+            </div>
+            <p class="text-xs text-slate-500 mt-4 mb-2" id="hm-target-label">Ziel pro Tag</p>
+            <div class="flex flex-wrap gap-2" id="hm-targets"></div>
+            <input id="m-target" type="number" inputmode="decimal" min="0" step="any" value="${st.target}" placeholder="oder eigene Zahl" class="hm-input mt-2" />
+            <div id="hm-step-block">
+              <p class="text-xs text-slate-500 mt-4 mb-2">Schrittgröße für +/− auf der Karte</p>
+              <div class="flex flex-wrap gap-2 items-center" id="hm-steps"></div>
+              <input id="m-step" type="number" inputmode="decimal" min="0" step="any" value="${st.step}" placeholder="eigene Schrittgröße" class="hm-input mt-2" />
             </div>
           </div>
           <div>
-            <label class="block text-xs font-semibold text-slate-600 mb-1.5">Icon</label>
-            <input id="m-icon" type="text" maxlength="4" value="${escapeHTML(initial.icon)}" class="w-full px-4 py-3 rounded-xl border border-slate-200 bg-white focus:outline-none focus:ring-2 focus:ring-brand-400 mb-2 text-center text-2xl" />
-            <div class="flex flex-wrap gap-1.5">
-              ${HABIT_EMOJIS.map(e => `<button type="button" class="emoji-pick tap" data-emoji="${e}">${e}</button>`).join('')}
+            ${label(4, 'Rhythmus')}
+            <div class="grid grid-cols-3 gap-2" id="hm-freq"></div>
+            <div id="hm-days" class="flex flex-wrap gap-2 mt-3 hidden"></div>
+            <div id="hm-tpw" class="mt-3 hidden">
+              <p class="text-xs text-slate-500 mb-2">Wie oft pro Woche?</p>
+              <div class="flex flex-wrap gap-2" id="hm-tpw-chips"></div>
             </div>
           </div>
           <div>
-            <label class="block text-xs font-semibold text-slate-600 mb-1.5">Farbe</label>
-            <div class="flex flex-wrap gap-2" id="m-colors">
-              ${HABIT_COLORS.map(c => `<button type="button" class="color-pick ${c===initial.color?'active':''}" data-color="${c}" style="background:${c}"></button>`).join('')}
+            ${label(5, 'Icon & Farbe')}
+            <input id="m-icon" type="text" maxlength="4" value="${escapeHTML(st.icon)}" class="hm-input mb-2 text-center text-2xl" />
+            <div class="flex flex-wrap gap-2" id="hm-emojis">
+              ${HABIT_EMOJIS.map(e => `<button type="button" class="emoji-pick" data-emoji="${e}">${e}</button>`).join('')}
+            </div>
+            <div class="flex flex-wrap gap-2 mt-3" id="m-colors">
+              ${HABIT_COLORS.map(c => `<button type="button" class="color-pick ${c===st.color?'active':''}" data-color="${c}" style="background:${c}" aria-label="Farbe ${c}"></button>`).join('')}
             </div>
           </div>
         </div>
-        <div class="flex gap-2 mt-6">
-          <button class="modal-close tap flex-1 px-4 py-3 rounded-xl bg-white border border-slate-200 hover:bg-slate-50 font-medium">Abbrechen</button>
-          <button id="m-save" class="tap flex-1 px-4 py-3 rounded-xl bg-gradient-to-r from-brand-500 to-violet-500 text-white font-medium shadow-soft">${editing ? 'Speichern' : 'Erstellen'}</button>
+        <div class="sticky bottom-0 bg-white pt-3 pb-5 mt-6 border-t border-slate-100 flex gap-2">
+          <button class="modal-close tap flex-1 px-4 py-3 rounded-xl bg-white border border-slate-200 hover:bg-slate-50 font-medium" style="min-height:48px">Abbrechen</button>
+          <button id="m-save" class="tap flex-1 px-4 py-3 rounded-xl bg-gradient-to-r from-brand-500 to-violet-500 text-white font-semibold shadow-soft" style="min-height:48px">${editing ? 'Speichern' : 'Erstellen'}</button>
         </div>
       </div>
     `;
 
     openModal(html, {
       onMount: (root) => {
-        let chosenColor = initial.color, chosenIcon = initial.icon;
-        const updateTargetVis = () => {
-          const t = root.querySelector('#m-type').value;
-          const wrap = root.querySelector('#m-target-wrap');
-          const unitWrap = root.querySelector('#m-unit-wrap');
-          if (t === 'quantitative' || t === 'scale') { wrap.classList.remove('hidden'); unitWrap.style.display = t==='scale'?'none':''; }
-          else wrap.classList.add('hidden');
-        };
-        updateTargetVis();
-        root.querySelector('#m-type').addEventListener('change', updateTargetVis);
-        root.querySelectorAll('.emoji-pick').forEach(b => b.addEventListener('click', () => {
-          chosenIcon = b.dataset.emoji;
-          root.querySelector('#m-icon').value = chosenIcon;
-          root.querySelectorAll('.emoji-pick').forEach(x => x.classList.remove('active'));
-          b.classList.add('active');
-        }));
-        root.querySelectorAll('.color-pick').forEach(b => b.addEventListener('click', () => {
-          chosenColor = b.dataset.color;
-          root.querySelectorAll('.color-pick').forEach(x => x.classList.remove('active'));
-          b.classList.add('active');
-        }));
-        root.querySelectorAll('.modal-close').forEach(b => b.addEventListener('click', closeModal));
-        root.querySelector('#m-save').addEventListener('click', () => {
-          const name = root.querySelector('#m-name').value.trim();
-          if (!name) { showToast('Bitte einen Namen eingeben', 'error'); return; }
-          const type = root.querySelector('#m-type').value;
-          const iconVal = root.querySelector('#m-icon').value.trim() || chosenIcon || '✨';
-          let target = null, unit = null;
-          if (type === 'quantitative') {
-            target = Number(root.querySelector('#m-target').value);
-            if (!target || target <= 0) { showToast('Bitte ein Ziel > 0 angeben', 'error'); return; }
-            unit = root.querySelector('#m-unit').value.trim() || null;
-          } else if (type === 'scale') {
-            target = Number(root.querySelector('#m-target').value);
-            if (!target || target < 1 || target > 10) { showToast('Skala-Ziel muss 1-10 sein', 'error'); return; }
+        const $ = (sel) => root.querySelector(sel);
+        const chip = (act, val, text, active) => `<button type="button" class="hm-chip ${active?'active':''}" data-act="${act}" data-val="${escapeHTML(String(val))}">${text}</button>`;
+        const fmt = (n) => String(roundN(Number(n), 2));
+
+        function renderTypes() {
+          const types = [['boolean','✅','Ja / Nein'],['quantitative','🔢','Menge / Dauer'],['anti','🚫','Anti-Habit'],['scale','📊','Skala 1–10']];
+          $('#hm-types').innerHTML = types.map(([v, ic, t]) =>
+            `<button type="button" class="hm-tile ${st.type===v?'active':''}" data-act="type" data-val="${v}"><div class="t1">${ic}</div><div class="t2">${t}</div></button>`).join('');
+        }
+        function renderGoal() {
+          const goal = $('#hm-goal');
+          const isQ = st.type === 'quantitative', isS = st.type === 'scale';
+          goal.classList.toggle('hidden', !(isQ || isS));
+          $('#hm-unit-block').classList.toggle('hidden', !isQ);
+          $('#hm-step-block').classList.toggle('hidden', !isQ);
+          $('#hm-target-label').textContent = isS ? 'Zielgrenze: mindestens …' : 'Ziel pro Tag';
+          const curTarget = Number($('#m-target').value);
+          if (isS) {
+            $('#hm-targets').innerHTML = [5,6,7,8,9,10].map(n => chip('target', n, n, curTarget === n)).join('');
+            return;
           }
-          const payload = { name, type, icon: iconVal, color: chosenColor, target, unit };
+          $('#hm-units').innerHTML = HABIT_UNITS.map(u => chip('unit', u.v, u.l, st.unit === u.v)).join('') + chip('unit', '_custom', '✏️ Eigene Einheit', st.unit === '_custom');
+          $('#m-unit-custom').classList.toggle('hidden', st.unit !== '_custom');
+          const presets = UNIT_PRESETS[st.unit] || UNIT_PRESETS._custom;
+          $('#hm-targets').innerHTML = presets.map(n => chip('target', n, fmt(n), curTarget === n)).join('');
+          const stepOpts = [...new Set([1, 5, 10, UNIT_DEFAULT_STEP[st.unit] || 1])].sort((a, b) => a - b);
+          const curStep = Number($('#m-step').value);
+          $('#hm-steps').innerHTML = stepOpts.map(n => chip('step', n, '±' + fmt(n), curStep === n)).join('');
+        }
+        function renderFreq() {
+          const f = [['daily','📅','Täglich'],['weekdays','🗓️','Wochentage'],['weekly','🔁','X× pro Woche']];
+          $('#hm-freq').innerHTML = f.map(([v, ic, t]) =>
+            `<button type="button" class="hm-tile ${st.freq===v?'active':''}" data-act="freq" data-val="${v}"><div class="t1">${ic}</div><div class="t2">${t}</div></button>`).join('');
+          $('#hm-days').classList.toggle('hidden', st.freq !== 'weekdays');
+          $('#hm-tpw').classList.toggle('hidden', st.freq !== 'weekly');
+          $('#hm-days').innerHTML = WEEKDAY_ORDER.map(d => chip('day', d, WEEKDAY_SHORT[d], st.days.includes(d))).join('');
+          $('#hm-tpw-chips').innerHTML = [1,2,3,4,5,6,7].map(n => chip('tpw', n, n + '×', st.tpw === n)).join('');
+        }
+        function renderPickers() {
+          root.querySelectorAll('.emoji-pick').forEach(b => b.classList.toggle('active', b.dataset.emoji === st.icon));
+          root.querySelectorAll('.color-pick').forEach(b => b.classList.toggle('active', b.dataset.color === st.color));
+        }
+        function renderAll() { renderTypes(); renderGoal(); renderFreq(); renderPickers(); }
+
+        root.addEventListener('click', (e) => {
+          const b = e.target.closest('[data-act]');
+          if (b) {
+            const v = b.dataset.val;
+            switch (b.dataset.act) {
+              case 'type': st.type = v;
+                if (v === 'scale' && !Number($('#m-target').value)) $('#m-target').value = 7; break;
+              case 'unit':
+                st.unit = v;
+                if (!st.stepTouched) $('#m-step').value = UNIT_DEFAULT_STEP[v] || 1;
+                if (v === '_custom') setTimeout(() => $('#m-unit-custom').focus(), 0);
+                break;
+              case 'target': $('#m-target').value = v; break;
+              case 'step': $('#m-step').value = v; st.stepTouched = true; break;
+              case 'freq': st.freq = v; break;
+              case 'day': { const d = Number(v); st.days = st.days.includes(d) ? st.days.filter(x => x !== d) : [...st.days, d]; break; }
+              case 'tpw': st.tpw = Number(v); break;
+            }
+            renderAll();
+            return;
+          }
+          const em = e.target.closest('.emoji-pick');
+          if (em) { st.icon = em.dataset.emoji; $('#m-icon').value = st.icon; renderPickers(); return; }
+          const co = e.target.closest('.color-pick');
+          if (co) { st.color = co.dataset.color; renderPickers(); }
+        });
+        $('#m-target').addEventListener('input', renderGoal);
+        $('#m-step').addEventListener('input', () => { st.stepTouched = true; renderGoal(); });
+        $('#m-icon').addEventListener('input', () => { st.icon = $('#m-icon').value; renderPickers(); });
+        root.querySelectorAll('.modal-close').forEach(b => b.addEventListener('click', closeModal));
+        // Standardwerte beim Neuanlegen
+        if (!existing) $('#m-step').value = UNIT_DEFAULT_STEP[st.unit] || 1;
+        renderAll();
+        if (!editing) $('#m-name').focus();
+
+        $('#m-save').addEventListener('click', () => {
+          const name = $('#m-name').value.trim();
+          if (!name) { showToast('Bitte einen Namen eingeben', 'error'); $('#m-name').focus(); return; }
+          const type = st.type;
+          const icon = $('#m-icon').value.trim() || st.icon || '✨';
+          let target = null, unit = null, stepSize = 1;
+          if (type === 'quantitative') {
+            target = Number($('#m-target').value);
+            if (!target || target <= 0) { showToast('Bitte ein Ziel > 0 angeben', 'error'); return; }
+            unit = st.unit === '_custom' ? ($('#m-unit-custom').value.trim() || null) : st.unit;
+            stepSize = Number($('#m-step').value);
+            if (!(stepSize > 0)) stepSize = 1;
+          } else if (type === 'scale') {
+            target = Number($('#m-target').value);
+            if (!target || target < 1 || target > 10) { showToast('Skala-Ziel muss 1–10 sein', 'error'); return; }
+          }
+          if (st.freq === 'weekdays' && st.days.length === 0) { showToast('Bitte mindestens einen Wochentag wählen', 'error'); return; }
+          const frequency = Habits.normalizeFrequency({ type: st.freq, days: st.days, timesPerWeek: st.tpw });
+          const payload = { name, type, icon, color: st.color, target, unit, stepSize, frequency };
           if (editing) { Habits.update(habitId, payload); showToast('Habit aktualisiert', 'success'); }
           else { Habits.create(payload); showToast('Habit erstellt 🎉', 'success'); }
           closeModal(); renderToday(); renderTracking();
