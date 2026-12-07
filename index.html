@@ -291,7 +291,7 @@
       </nav>
 
       <div class="mt-auto pt-6 text-xs text-slate-400">
-        <p>Version 0.4 · Schritt 4/6</p>
+        <p>Version 0.5 · Schritt 5/6</p>
       </div>
     </aside>
 
@@ -314,16 +314,7 @@
       <section id="view-today" class="view"><div id="todayContent"></div></section>
       <section id="view-tracking" class="view hidden"><div id="trackingContent"></div></section>
 
-      <section id="view-stats" class="view hidden">
-        <div class="mb-6">
-          <h2 class="text-2xl md:text-3xl font-bold tracking-tight">Statistik</h2>
-          <p class="text-sm text-slate-500">Charts und Trends folgen.</p>
-        </div>
-        <div class="bg-white/80 backdrop-blur rounded-2xl shadow-card p-8 text-center">
-          <div class="text-5xl mb-3">📊</div>
-          <p class="text-lg text-gray-400">Statistik-Ansicht — wird in Schritt 5 gebaut</p>
-        </div>
-      </section>
+      <section id="view-stats" class="view hidden"><div id="statsContent"></div></section>
 
       <section id="view-settings" class="view hidden">
         <div class="mb-6">
@@ -607,6 +598,11 @@
   function getLast7Days() {
     const days = []; const now = new Date();
     for (let i = 6; i >= 0; i--) { const d = new Date(now); d.setDate(now.getDate()-i); days.push(formatDate(d)); }
+    return days;
+  }
+  function getLastNDays(n) {
+    const days = []; const now = new Date(); now.setHours(12, 0, 0, 0);
+    for (let i = n - 1; i >= 0; i--) { const d = new Date(now); d.setDate(now.getDate() - i); days.push(formatDate(d)); }
     return days;
   }
   function uuid() {
@@ -2602,6 +2598,259 @@
   }
 
   /* ============================================
+     STATS MODULE
+     ============================================ */
+  const Stats = (() => {
+    let period = 7;
+    let heatHabit = 'all';
+    const charts = {};
+    const C = { brand: '#6366f1', violet: '#8b5cf6', amber: '#f59e0b', pink: '#ec4899', blue: '#3b82f6', orange: '#f97316', green: '#10b981', grid: '#eef2ff', text: '#64748b' };
+
+    function destroyCharts() {
+      for (const k of Object.keys(charts)) { try { charts[k].destroy(); } catch (e) { /* ignore */ } delete charts[k]; }
+    }
+    function makeChart(key, canvasId, config) {
+      const el = document.getElementById(canvasId);
+      if (!el || typeof Chart === 'undefined') return;
+      if (charts[key]) { charts[key].destroy(); delete charts[key]; }
+      charts[key] = new Chart(el, config);
+    }
+    const shortDate = (ds) => { const d = parseLocalDate(ds); return `${d.getDate()}.${d.getMonth() + 1}.`; };
+    const weekdayShort = (ds) => WEEKDAY_SHORT[parseLocalDate(ds).getDay()];
+    const baseScales = (extra = {}) => ({
+      x: { grid: { display: false }, ticks: { color: C.text, font: { size: 10 }, maxRotation: 0, autoSkip: true, maxTicksLimit: period === 7 ? 7 : 8 } },
+      y: { grid: { color: C.grid }, ticks: { color: C.text, font: { size: 10 } }, beginAtZero: true, ...extra }
+    });
+
+    /* ---------- Berechnung Habits ---------- */
+    function habitDayState(habit, ds, logs) {
+      // null = nicht fällig / vor Erstellung, sonst { done, ratio }
+      if ((habit.createdAt || '0000') > ds) return null;
+      if (!Habits.isDue(habit, ds, logs)) return null;
+      const v = logs[ds]?.[habit.id];
+      const done = Habits.isFulfilled(habit, v);
+      let ratio = done ? 1 : 0;
+      if (!done && habit.type === 'quantitative' && typeof v === 'number' && habit.target > 0) ratio = Math.min(1, v / habit.target);
+      return { done, ratio, value: v };
+    }
+    function computeHabits(days) {
+      const habits = Habits.getAll();
+      const logs = Storage.get('habitLogs') || {};
+      const perDay = days.map(ds => {
+        let due = 0, done = 0;
+        for (const h of habits) { const st = habitDayState(h, ds, logs); if (st) { due++; if (st.done) done++; } }
+        return { ds, due, done, pct: due ? Math.round(done / due * 100) : null };
+      });
+      const totDue = perDay.reduce((a, d) => a + d.due, 0), totDone = perDay.reduce((a, d) => a + d.done, 0);
+      const rows = habits.map(h => {
+        let due = 0, done = 0, sum = 0, cnt = 0;
+        const series = days.map(ds => {
+          const st = habitDayState(h, ds, logs);
+          if (!st) return null;
+          due++; if (st.done) done++;
+          if (typeof st.value === 'number') { sum += st.value; cnt++; }
+          return st.ratio;
+        });
+        return { h, due, done, quote: due ? Math.round(done / due * 100) : null, series, avg: cnt ? sum / cnt : null,
+          streak: Habits.calculateStreak(h.id), longest: Habits.calculateLongestStreak(h.id) };
+      });
+      return { habits, logs, perDay, totDue, totDone, rate: totDue ? Math.round(totDone / totDue * 100) : null, rows };
+    }
+
+    /* ---------- Berechnung Ernährung ---------- */
+    function computeNutrition(days) {
+      const goals = Storage.get('user.settings.nutritionGoals') || { calories: 2200, protein: 130, carbs: 250, fat: 70 };
+      const perDay = days.map(ds => {
+        const meals = Meals.getByDate(ds);
+        return { ds, has: meals.length > 0, t: Meals.getDayTotals(ds), meals };
+      });
+      const tracked = perDay.filter(d => d.has);
+      const sum = tracked.reduce((a, d) => ({ k: a.k + d.t.calories, p: a.p + d.t.protein, c: a.c + d.t.carbs, f: a.f + d.t.fat }), { k: 0, p: 0, c: 0, f: 0 });
+      const n = tracked.length;
+      const counts = {};
+      for (const d of tracked) for (const m of d.meals) for (const it of (m.items || [])) {
+        const key = (it.name || '').trim(); if (key) counts[key] = (counts[key] || 0) + 1;
+      }
+      const top = Object.entries(counts).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], 'de')).slice(0, 5);
+      return { goals, perDay, tracked: n, sum, avg: n ? { k: sum.k / n, p: sum.p / n, c: sum.c / n, f: sum.f / n } : null, top };
+    }
+
+    /* ---------- HTML ---------- */
+    const card = (inner, extra = '') => `<div class="bg-white/85 backdrop-blur rounded-2xl shadow-card p-4 md:p-5 mb-4 ${extra}">${inner}</div>`;
+    const tile = (icon, value, label, sub = '') => `
+      <div class="bg-white rounded-2xl shadow-card p-3 text-center border border-white">
+        <div class="text-lg">${icon}</div>
+        <div class="text-xl font-bold text-slate-800 leading-tight">${value}</div>
+        <div class="text-[11px] text-slate-500">${label}</div>
+        ${sub ? `<div class="text-[10px] text-slate-400 mt-0.5 truncate">${sub}</div>` : ''}
+      </div>`;
+    const empty = (icon, title, text) => `
+      <div class="text-center py-8 text-slate-400"><div class="text-4xl mb-2">${icon}</div>
+      <p class="text-sm font-medium text-slate-500">${title}</p><p class="text-xs mt-1">${text}</p></div>`;
+
+    function heatColor(pct) {
+      if (pct === null) return '#f1f5f9';
+      if (pct === 0) return '#e2e8f0';
+      const a = 0.25 + 0.75 * (pct / 100);
+      return `rgba(99,102,241,${a.toFixed(2)})`;
+    }
+    function heatmapHTML(days, hd) {
+      // Spalten Mo–So; vorne auffüllen
+      const first = parseLocalDate(days[0]);
+      const pad = (first.getDay() + 6) % 7;
+      let cells = '<div></div>'.repeat(pad);
+      const logs = hd.logs;
+      const habit = heatHabit === 'all' ? null : hd.habits.find(h => h.id === heatHabit);
+      days.forEach((ds, i) => {
+        let color, tip;
+        if (habit) {
+          const st = habitDayState(habit, ds, logs);
+          if (!st) { color = '#f8fafc'; tip = 'nicht fällig'; }
+          else if (st.done) { color = '#10b981'; tip = 'erledigt'; }
+          else if (st.ratio > 0) { color = `rgba(16,185,129,${(0.2 + 0.5 * st.ratio).toFixed(2)})`; tip = `${Math.round(st.ratio * 100)} %`; }
+          else { color = '#fecdd3'; tip = 'offen'; }
+        } else {
+          const d = hd.perDay[i];
+          color = heatColor(d.pct); tip = d.pct === null ? 'nichts fällig' : `${d.done}/${d.due} erledigt`;
+        }
+        const dd = parseLocalDate(ds);
+        const light = color === '#10b981' || color.startsWith('rgba(99,102,241') && Number(color.split(',')[3]) > 0.55;
+        cells += `<div title="${dd.getDate()}.${dd.getMonth()+1}. · ${tip}" class="rounded-lg flex items-center justify-center text-[10px] font-medium ${light ? 'text-white' : 'text-slate-500'}" style="background:${color}; aspect-ratio:1/1; min-height:28px;">${dd.getDate()}</div>`;
+      });
+      const head = WEEKDAY_ORDER.map(d => `<div class="text-[10px] text-slate-400 text-center">${WEEKDAY_SHORT[d]}</div>`).join('');
+      return `<div class="grid grid-cols-7 gap-1" style="max-width:420px;">${head}${cells}</div>`;
+    }
+
+    function habitsSectionHTML(hd, days) {
+      if (hd.habits.length === 0) {
+        return card(`<h3 class="text-base font-semibold mb-2">🎯 Habits</h3>` + empty('🌱', 'Noch keine Habits', 'Lege unter „Tracking" dein erstes Habit an — dann erscheinen hier deine Trends.'));
+      }
+      const hasLogs = hd.totDone > 0 || hd.rows.some(r => r.series.some(x => x !== null && x > 0));
+      const best = hd.rows.slice().sort((a, b) => b.longest - a.longest)[0];
+      const active = hd.rows.filter(r => r.streak >= 1).length;
+      const kpis = `<div class="grid grid-cols-3 gap-2 mb-4">
+        ${tile('✅', hd.rate === null ? '–' : hd.rate + '%', 'Erfüllung', `${hd.totDone}/${hd.totDue} Aufgaben`)}
+        ${tile('🔥', active, 'Aktive Streaks', 'Habits mit Serie')}
+        ${tile('🏆', best ? best.longest : 0, 'Längster Streak', best && best.longest ? escapeHTML(best.h.name) : '')}
+      </div>`;
+      const heatSel = `<select id="statsHeatSel" class="text-sm px-3 py-2 rounded-xl border border-slate-200 bg-white" style="min-height:40px">
+        <option value="all">Alle Habits</option>${hd.habits.map(h => `<option value="${h.id}" ${heatHabit === h.id ? 'selected' : ''}>${h.icon} ${escapeHTML(h.name)}</option>`).join('')}</select>`;
+      const rowsHTML = hd.rows.map((r, i) => {
+        const h = r.h;
+        const avg = (h.type === 'quantitative' && r.avg !== null)
+          ? `<p class="text-xs text-slate-500">Ø ${roundN(r.avg, 1)} / ${h.target} ${escapeHTML(h.unit || '')}</p>` : '';
+        return `<div class="flex items-center gap-3 py-2.5 ${i ? 'border-t border-slate-100' : ''}">
+          <div class="w-10 h-10 rounded-xl flex items-center justify-center text-lg shrink-0" style="background:${h.color}22;">${h.icon}</div>
+          <div class="flex-1 min-w-0">
+            <p class="text-sm font-medium truncate">${escapeHTML(h.name)}</p>
+            <p class="text-xs text-slate-400">${r.quote === null ? 'nichts fällig' : `${r.quote} % · ${r.done}/${r.due}`}</p>${avg}
+          </div>
+          <div class="shrink-0" style="width:96px;height:36px;"><canvas id="spark-${i}"></canvas></div>
+        </div>`;
+      }).join('');
+      return `
+        <h3 class="text-lg font-bold tracking-tight mb-3">🎯 Habits</h3>
+        ${kpis}
+        ${hasLogs ? '' : card(empty('📈', 'Noch keine erledigten Habits in diesem Zeitraum', 'Hake heute ein Habit ab — die Auswertung füllt sich automatisch.'))}
+        ${card(`<p class="text-sm font-semibold mb-2">Erledigt pro Tag</p><div class="relative" style="height:200px;"><canvas id="chartHabitsLine"></canvas></div>`)}
+        ${card(`<div class="flex items-center justify-between gap-3 mb-3"><p class="text-sm font-semibold">Kalender</p>${heatSel}</div>${heatmapHTML(days, hd)}
+          <p class="text-[11px] text-slate-400 mt-3">Je dunkler, desto mehr erledigt. Graue Tage: nichts fällig.</p>`)}
+        ${card(`<p class="text-sm font-semibold mb-1">Pro Habit</p>${rowsHTML}`)}
+      `;
+    }
+
+    function nutritionSectionHTML(nd) {
+      if (nd.tracked === 0) {
+        return `<h3 class="text-lg font-bold tracking-tight mb-3 mt-6">🍱 Ernährung</h3>` +
+          card(empty('🍽️', 'Noch keine Mahlzeiten in diesem Zeitraum', 'Erfasse unter „Heute" eine Mahlzeit, dann siehst du hier Kalorien und Makros.'));
+      }
+      const a = nd.avg;
+      const kcalFromMacros = nd.sum.p * 4 + nd.sum.c * 4 + nd.sum.f * 9;
+      const pct = (x) => kcalFromMacros ? Math.round(x / kcalFromMacros * 100) : 0;
+      const kpis = `<div class="grid grid-cols-3 gap-2 mb-4">
+        ${tile('🔥', roundN(a.k, 0), 'Ø kcal / Tag', `Ziel ${nd.goals.calories}`)}
+        ${tile('📅', nd.tracked, 'Erfasste Tage', `von ${nd.perDay.length}`)}
+        ${tile('💪', roundN(a.p, 0) + ' g', 'Ø Protein', `Ziel ${nd.goals.protein} g`)}
+      </div>`;
+      const legend = `<div class="flex flex-wrap gap-x-4 gap-y-1 justify-center text-xs text-slate-600 mt-2">
+        <span><span class="inline-block w-2.5 h-2.5 rounded-full mr-1" style="background:${C.blue}"></span>Protein ${pct(nd.sum.p * 4)}% · Ø ${roundN(a.p, 0)} g</span>
+        <span><span class="inline-block w-2.5 h-2.5 rounded-full mr-1" style="background:${C.orange}"></span>Kohlenhydrate ${pct(nd.sum.c * 4)}% · Ø ${roundN(a.c, 0)} g</span>
+        <span><span class="inline-block w-2.5 h-2.5 rounded-full mr-1" style="background:${C.violet}"></span>Fett ${pct(nd.sum.f * 9)}% · Ø ${roundN(a.f, 0)} g</span></div>`;
+      const top = nd.top.length ? card(`<p class="text-sm font-semibold mb-2">Am häufigsten gegessen</p>
+        ${nd.top.map(([n, c], i) => `<div class="flex items-center justify-between py-1.5 ${i ? 'border-t border-slate-100' : ''} text-sm"><span class="truncate">${escapeHTML(n)}</span><span class="text-xs text-slate-500 shrink-0 ml-2">${c}×</span></div>`).join('')}`) : '';
+      return `
+        <h3 class="text-lg font-bold tracking-tight mb-3 mt-6">🍱 Ernährung</h3>
+        ${kpis}
+        ${card(`<p class="text-sm font-semibold mb-2">Kalorien pro Tag</p><div class="relative" style="height:220px;"><canvas id="chartKcal"></canvas></div><p class="text-[11px] text-slate-400 mt-2">Gestrichelte Linie = Tagesziel. Tage ohne Eintrag bleiben leer und fließen nicht in den Schnitt ein.</p>`)}
+        ${card(`<p class="text-sm font-semibold mb-2">Makro-Verteilung (Kalorienanteil)</p><div class="relative mx-auto" style="height:200px;max-width:320px;"><canvas id="chartMacros"></canvas></div>${legend}`)}
+        ${top}
+      `;
+    }
+
+    /* ---------- Charts ---------- */
+    function buildCharts(hd, nd, days) {
+      const common = { responsive: true, maintainAspectRatio: false, animation: { duration: 500 } };
+      if (hd.habits.length) {
+        makeChart('habitsLine', 'chartHabitsLine', {
+          type: 'line',
+          data: { labels: days.map(d => period === 7 ? weekdayShort(d) : shortDate(d)),
+            datasets: [{ data: hd.perDay.map(d => d.pct), borderColor: C.brand, backgroundColor: 'rgba(99,102,241,0.12)', fill: true, tension: 0.3, spanGaps: false, pointRadius: period === 90 ? 0 : 3, pointBackgroundColor: C.brand, borderWidth: 2 }] },
+          options: { ...common, plugins: { legend: { display: false }, tooltip: { callbacks: { label: (c) => c.parsed.y === null ? 'nichts fällig' : `${c.parsed.y} % erledigt` } } }, scales: baseScales({ max: 100, ticks: { color: C.text, font: { size: 10 }, callback: v => v + '%', stepSize: 25 } }) }
+        });
+        hd.rows.forEach((r, i) => makeChart('spark' + i, 'spark-' + i, {
+          type: 'bar',
+          data: { labels: days, datasets: [{ data: r.series.map(x => x === null ? 0 : Math.max(x, 0.06)), backgroundColor: r.series.map(x => x === null ? 'transparent' : (x >= 1 ? r.h.color : r.h.color + '66')), borderRadius: 1, categoryPercentage: 1, barPercentage: 0.85 }] },
+          options: { ...common, animation: false, events: [], plugins: { legend: { display: false }, tooltip: { enabled: false } }, scales: { x: { display: false }, y: { display: false, min: 0, max: 1 } } }
+        }));
+      }
+      if (nd.tracked > 0) {
+        makeChart('kcal', 'chartKcal', {
+          data: { labels: days.map(d => period === 7 ? weekdayShort(d) : shortDate(d)),
+            datasets: [
+              { type: 'bar', label: 'kcal', data: nd.perDay.map(d => d.has ? roundN(d.t.calories, 0) : null), backgroundColor: nd.perDay.map(d => d.has && nd.goals.calories && d.t.calories > nd.goals.calories ? '#fb7185' : C.amber), borderRadius: 6, maxBarThickness: 28, order: 2 },
+              { type: 'line', label: 'Ziel', data: days.map(() => nd.goals.calories || null), borderColor: C.pink, borderDash: [6, 4], borderWidth: 2, pointRadius: 0, order: 1 }
+            ] },
+          options: { ...common, plugins: { legend: { display: false } }, scales: baseScales() }
+        });
+        const s = nd.sum;
+        makeChart('macros', 'chartMacros', {
+          type: 'doughnut',
+          data: { labels: ['Protein', 'Kohlenhydrate', 'Fett'], datasets: [{ data: [roundN(s.p * 4, 0), roundN(s.c * 4, 0), roundN(s.f * 9, 0)], backgroundColor: [C.blue, C.orange, C.violet], borderWidth: 2, borderColor: '#fff' }] },
+          options: { ...common, cutout: '62%', plugins: { legend: { display: false }, tooltip: { callbacks: { label: (c) => `${c.label}: ${c.parsed} kcal` } } } }
+        });
+      }
+    }
+
+    /* ---------- Render ---------- */
+    function render() {
+      const root = document.getElementById('statsContent');
+      if (!root) return;
+      destroyCharts();
+      const days = getLastNDays(period);
+      const hd = computeHabits(days);
+      if (heatHabit !== 'all' && !hd.habits.some(h => h.id === heatHabit)) heatHabit = 'all';
+      const nd = computeNutrition(days);
+      const seg = [7, 30, 90].map(n => `<button class="stats-period tap flex-1 px-3 py-2 rounded-xl text-sm font-semibold transition-all ${period === n ? 'bg-gradient-to-r from-brand-500 to-violet-500 text-white shadow-soft' : 'text-slate-600 hover:bg-white'}" data-n="${n}">${n} Tage</button>`).join('');
+      root.innerHTML = `
+        <div class="mb-5">
+          <h2 class="text-2xl md:text-3xl font-bold tracking-tight">Statistik</h2>
+          <p class="text-sm text-slate-500">Deine Trends der letzten ${period} Tage.</p>
+        </div>
+        <div class="flex gap-1 p-1 rounded-2xl bg-white/70 border border-white shadow-card mb-5">${seg}</div>
+        ${typeof Chart === 'undefined' ? card('<p class="text-sm text-slate-500">Charts konnten nicht geladen werden (Chart.js nicht erreichbar). Prüfe deine Internetverbindung.</p>') : ''}
+        ${habitsSectionHTML(hd, days)}
+        ${nutritionSectionHTML(nd)}
+      `;
+      root.querySelectorAll('.stats-period').forEach(b => b.addEventListener('click', () => { period = Number(b.dataset.n); render(); }));
+      const sel = root.querySelector('#statsHeatSel');
+      if (sel) sel.addEventListener('change', () => { heatHabit = sel.value; render(); });
+      buildCharts(hd, nd, days);
+    }
+
+    return { render, destroyCharts };
+  })();
+
+  /* ============================================
      VIEW SWITCHING
      ============================================ */
   const VIEWS = ['today', 'tracking', 'stats', 'settings'];
@@ -2622,6 +2871,7 @@
     });
     if (viewName === 'today') renderToday();
     if (viewName === 'tracking') renderTracking();
+    if (viewName === 'stats') Stats.render();
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }
 
@@ -2696,7 +2946,7 @@
   }
   document.addEventListener('DOMContentLoaded', init);
 
-  window.LifeTracker = { Storage, Habits, Foods, Meals, TEMPLATES, MEAL_TYPES, getToday, formatDate, getLast7Days, switchView, fireConfetti, showToast };
+  window.LifeTracker = { Storage, Habits, Foods, Meals, Stats, TEMPLATES, MEAL_TYPES, getToday, formatDate, getLast7Days, switchView, fireConfetti, showToast };
   </script>
 </body>
 </html>
