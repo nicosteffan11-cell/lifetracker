@@ -171,6 +171,16 @@
     }
 
 
+    /* ===== Nährwert-Scan ===== */
+    .scan-filled { animation: scanGlow 2.4s ease-out both; }
+    @keyframes scanGlow {
+      0%   { box-shadow: 0 0 0 3px #34d399; background-color: #ecfdf5; }
+      70%  { box-shadow: 0 0 0 3px #34d399; background-color: #ecfdf5; }
+      100% { box-shadow: 0 0 0 0 rgba(52,211,153,0); }
+    }
+    .spin { animation: spin 0.9s linear infinite; }
+    @keyframes spin { to { transform: rotate(360deg); } }
+
     /* ===== Habit-Modal (große Tap-Flächen) ===== */
     .hm-chip {
       min-height: 44px; min-width: 44px; padding: 0 14px; border-radius: 14px;
@@ -291,7 +301,7 @@
       </nav>
 
       <div class="mt-auto pt-6 text-xs text-slate-400">
-        <p>Version 0.5 · Schritt 5/6</p>
+        <p>Version 0.6 · Schritt 5/6</p>
       </div>
     </aside>
 
@@ -323,12 +333,12 @@
         </div>
 
         <div class="bg-white/80 backdrop-blur rounded-2xl shadow-card p-5 mb-4">
-          <label class="block text-sm font-semibold mb-2">🔑 API-Key (für spätere Bildanalyse)</label>
+          <label class="block text-sm font-semibold mb-2">🔑 API-Key (für Nährwert-Scan)</label>
           <div class="flex gap-2">
             <input id="apiKeyInput" type="password" placeholder="sk-..." class="flex-1 px-4 py-3 rounded-xl border border-slate-200 bg-white focus:outline-none focus:ring-2 focus:ring-brand-400" />
             <button id="saveApiKeyBtn" class="tap px-4 py-3 rounded-xl bg-brand-500 hover:bg-brand-600 text-white font-medium transition-all">Speichern</button>
           </div>
-          <p class="text-xs text-slate-400 mt-2">Wird lokal in deinem Browser gespeichert.</p>
+          <p class="text-xs text-slate-400 mt-2">Anthropic-API-Key für den Nährwert-Scan (Foto der Nährwerttabelle). Wird nur lokal in deinem Browser gespeichert und beim Export nicht mit ausgegeben.</p>
         </div>
 
         <div class="bg-white/80 backdrop-blur rounded-2xl shadow-card p-5 mb-4">
@@ -410,6 +420,10 @@
      CONSTANTS & DEFAULT DATA
      ============================================ */
   const STORAGE_KEY = 'lifetracker_data';
+
+  // Claude-Modell für den Nährwert-Scan (hier leicht änderbar)
+  const VISION_MODEL = 'claude-sonnet-5-5';
+  const ANTHROPIC_API_URL = 'https://api.anthropic.com/v1/messages';
 
   const DEFAULT_DATA = {
     version: 2,
@@ -566,18 +580,27 @@
       cursor[keys[keys.length - 1]] = value;
       save(data); return data;
     }
-    function exportJSON() { return JSON.stringify(load(), null, 2); }
+    // Export-Kopie ohne API-Key (damit er nicht in Backups landet)
+    function exportData() {
+      const data = load();
+      if (data.user && data.user.settings) data.user.settings.apiKey = '';
+      return data;
+    }
+    function exportJSON() { return JSON.stringify(exportData(), null, 2); }
     function importJSON(s) {
       const parsed = JSON.parse(s);
       if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed) || !('version' in parsed)) throw new Error('Ungültiges Datenformat: "version" Feld fehlt.');
       if (parsed.habits !== undefined && !Array.isArray(parsed.habits)) throw new Error('Ungültiges Datenformat: "habits" muss eine Liste sein.');
       if (parsed.meals !== undefined && !Array.isArray(parsed.meals)) throw new Error('Ungültiges Datenformat: "meals" muss eine Liste sein.');
       if (parsed.habitLogs !== undefined && (typeof parsed.habitLogs !== 'object' || parsed.habitLogs === null || Array.isArray(parsed.habitLogs))) throw new Error('Ungültiges Datenformat: "habitLogs" muss ein Objekt sein.');
+      const existingKey = load()?.user?.settings?.apiKey || '';
       const merged = migrate(deepMerge(parsed, DEFAULT_DATA));
+      // Vorhandenen API-Key nicht überschreiben, wenn er in der Datei fehlt/leer ist
+      if (!merged.user.settings.apiKey) merged.user.settings.apiKey = existingKey;
       save(merged); return merged;
     }
     function reset() { save(structuredClone(DEFAULT_DATA)); return structuredClone(DEFAULT_DATA); }
-    return { load, save, get, set, exportJSON, importJSON, reset };
+    return { load, save, get, set, exportData, exportJSON, importJSON, reset };
   })();
 
   /* ============================================
@@ -2122,8 +2145,6 @@
           <textarea id="meal-notes" rows="2" placeholder="Anmerkungen..." class="w-full px-3 py-2.5 rounded-xl border border-slate-200 bg-white focus:outline-none focus:ring-2 focus:ring-brand-400">${escapeHTML(state.notes)}</textarea>
         </div>
 
-        <button id="photoBtn" class="tap w-full mt-4 px-4 py-2.5 rounded-xl bg-white border border-dashed border-slate-300 text-slate-500 text-sm">📷 Foto hinzufügen</button>
-
         <div id="totals-bar" class="sticky bottom-0 bg-white pt-3 mt-4 border-t border-slate-100">
           <div class="flex items-center justify-between mb-3 text-sm">
             <span class="text-slate-500">Total:</span>
@@ -2291,9 +2312,6 @@
 
         renderItemsList();
 
-        // Foto-Button (Schritt 4 vorbereitet)
-        root.querySelector('#photoBtn').addEventListener('click', () => showToast('📷 Bildanalyse kommt in Schritt 4', 'info'));
-
         // Speichern
         root.querySelector('#meal-save').addEventListener('click', () => {
           if (state.items.length === 0) { showToast('Mindestens 1 Item hinzufügen', 'error'); return; }
@@ -2426,6 +2444,124 @@
     });
   }
 
+  /* ============================================
+     NÄHRWERT-SCAN (Claude Vision)
+     ============================================ */
+  class ScanError extends Error { constructor(msg, kind) { super(msg); this.kind = kind; } }
+
+  async function resizeImageToJpegBase64(file, maxEdge = 1500, quality = 0.85) {
+    if (!file || !/^image\//.test(file.type || '')) throw new ScanError('Das ist keine Bilddatei. Bitte ein Foto wählen.', 'image');
+    let src, w, h, cleanup = () => {};
+    try {
+      if (window.createImageBitmap) {
+        try { src = await createImageBitmap(file, { imageOrientation: 'from-image' }); }
+        catch (e) { src = await createImageBitmap(file); }
+        w = src.width; h = src.height; cleanup = () => src.close && src.close();
+      } else { throw new Error('no bitmap'); }
+    } catch (e) {
+      const url = URL.createObjectURL(file);
+      try {
+        src = await new Promise((res, rej) => { const img = new Image(); img.onload = () => res(img); img.onerror = () => rej(new Error('decode')); img.src = url; });
+        w = src.naturalWidth; h = src.naturalHeight;
+      } catch (err) { URL.revokeObjectURL(url); throw new ScanError('Das Bild konnte nicht gelesen werden. Bitte ein anderes Foto versuchen.', 'image'); }
+      cleanup = () => URL.revokeObjectURL(url);
+    }
+    try {
+      if (!w || !h) throw new ScanError('Das Bild konnte nicht gelesen werden.', 'image');
+      const scale = Math.min(1, maxEdge / Math.max(w, h));
+      const cw = Math.max(1, Math.round(w * scale)), ch = Math.max(1, Math.round(h * scale));
+      const canvas = document.createElement('canvas'); canvas.width = cw; canvas.height = ch;
+      const ctx = canvas.getContext('2d');
+      ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, cw, ch);
+      ctx.drawImage(src, 0, 0, cw, ch);
+      const dataUrl = canvas.toDataURL('image/jpeg', quality);
+      const b64 = dataUrl.split(',')[1];
+      if (!b64) throw new ScanError('Das Bild konnte nicht verarbeitet werden.', 'image');
+      return b64;
+    } finally { cleanup(); }
+  }
+
+  const NUTRITION_PROMPT = `Du siehst das Foto einer Nährwerttabelle auf einer Lebensmittelverpackung (meist deutsch).
+Lies die Tabelle aus und antworte AUSSCHLIESSLICH mit einem JSON-Objekt, ohne Erklärung und ohne Codeblock:
+{ "name": string|null, "unit": "g"|"ml", "kcal": number|null, "protein": number|null, "carbs": number|null, "fat": number|null, "serving": number|null, "kcalEstimated": boolean }
+Regeln:
+- Alle Nährwerte (kcal, protein, carbs, fat) gelten pro 100 g bzw. pro 100 ml. Stehen nur Portionswerte auf der Packung, rechne sie auf 100 g/ml um.
+- "unit" ist "ml" bei Flüssigkeiten, sonst "g".
+- Wenn kJ und kcal angegeben sind, nimm den kcal-Wert.
+- "protein" = Eiweiß, "carbs" = Kohlenhydrate (gesamt), "fat" = Fett (gesamt, nicht nur gesättigte).
+- "serving" = Portionsgröße in g/ml, falls angegeben, sonst null.
+- "name" = Produktname, falls auf dem Foto lesbar, sonst null.
+- Fehlt kcal, aber Protein, Kohlenhydrate und Fett sind vorhanden: kcal = 4·Protein + 4·Kohlenhydrate + 9·Fett schätzen und "kcalEstimated" auf true setzen, sonst false.
+- Wenn du keine Nährwerttabelle erkennst, setze alle Werte auf null.
+- Zahlen mit Punkt als Dezimaltrenner, ohne Einheit.`;
+
+  async function analyzeNutritionLabel(base64Jpeg) {
+    const apiKey = (Storage.get('user.settings.apiKey') || '').trim();
+    if (!apiKey) throw new ScanError('Kein API-Key hinterlegt. Bitte in den Einstellungen unter „API-Key" eintragen.', 'nokey');
+    let res;
+    try {
+      res = await fetch(ANTHROPIC_API_URL, {
+        method: 'POST',
+        headers: {
+          'x-api-key': apiKey,
+          'anthropic-version': '2023-06-01',
+          'anthropic-dangerous-direct-browser-access': 'true',
+          'content-type': 'application/json'
+        },
+        body: JSON.stringify({
+          model: VISION_MODEL,
+          max_tokens: 500,
+          messages: [{ role: 'user', content: [
+            { type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: base64Jpeg } },
+            { type: 'text', text: NUTRITION_PROMPT }
+          ] }]
+        })
+      });
+    } catch (e) {
+      throw new ScanError('Keine Verbindung zur Analyse. Bitte Internetverbindung prüfen und erneut versuchen.', 'network');
+    }
+    if (!res.ok) {
+      let detail = ''; try { detail = (await res.json())?.error?.message || ''; } catch (e) { /* ignore */ }
+      if (res.status === 401 || res.status === 403) throw new ScanError('Der API-Key wurde abgelehnt. Bitte den Key in den Einstellungen prüfen.', 'auth');
+      if (res.status === 429) throw new ScanError('Zu viele Anfragen oder Limit erreicht. Bitte kurz warten und erneut versuchen.', 'rate');
+      if (res.status >= 500) throw new ScanError('Der Analyse-Dienst ist gerade nicht erreichbar. Bitte später erneut versuchen.', 'server');
+      throw new ScanError('Das Bild konnte nicht analysiert werden' + (detail ? ` (${detail})` : '') + '.', 'image');
+    }
+    let json;
+    try { json = await res.json(); } catch (e) { throw new ScanError('Ungültige Antwort der Analyse.', 'invalid'); }
+    const text = (json?.content || []).filter(b => b.type === 'text').map(b => b.text).join('\n');
+    return parseNutritionJSON(text);
+  }
+
+  function toNum(v) {
+    if (typeof v === 'number') return Number.isFinite(v) && v >= 0 ? v : null;
+    if (typeof v === 'string') { const n = Number(v.replace(',', '.').replace(/[^\d.]/g, '')); return v.trim() !== '' && Number.isFinite(n) && n >= 0 ? n : null; }
+    return null;
+  }
+  function parseNutritionJSON(text) {
+    let t = String(text || '').trim()
+      .replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '').trim();
+    const a = t.indexOf('{'), b = t.lastIndexOf('}');
+    if (a === -1 || b <= a) throw new ScanError('Die Antwort war nicht lesbar. Bitte ein schärferes Foto versuchen.', 'invalid');
+    let o;
+    try { o = JSON.parse(t.slice(a, b + 1)); }
+    catch (e) { throw new ScanError('Die Antwort war nicht lesbar. Bitte ein schärferes Foto versuchen.', 'invalid'); }
+    if (!o || typeof o !== 'object') throw new ScanError('Die Antwort war nicht lesbar.', 'invalid');
+    const out = {
+      name: typeof o.name === 'string' && o.name.trim() ? o.name.trim().slice(0, 80) : null,
+      unit: o.unit === 'ml' ? 'ml' : 'g',
+      kcal: toNum(o.kcal), protein: toNum(o.protein), carbs: toNum(o.carbs), fat: toNum(o.fat),
+      serving: toNum(o.serving), kcalEstimated: o.kcalEstimated === true
+    };
+    if (out.kcal === null && out.protein !== null && out.carbs !== null && out.fat !== null) {
+      out.kcal = roundN(4 * out.protein + 4 * out.carbs + 9 * out.fat, 0); out.kcalEstimated = true;
+    }
+    if (out.kcal === null && out.protein === null && out.carbs === null && out.fat === null) {
+      throw new ScanError('Auf dem Foto wurde keine Nährwerttabelle erkannt. Bitte näher und gerade fotografieren.', 'unreadable');
+    }
+    return out;
+  }
+
   function openFoodCreateModal(foodId = null, onDone = null) {
     const editing = !!foodId;
     const ex = editing ? Foods.getById(foodId) : null;
@@ -2440,6 +2576,11 @@
         <div class="flex items-center justify-between mb-4">
           <h3 class="text-xl font-bold">${editing ? 'Lebensmittel bearbeiten' : 'Eigenes Lebensmittel'}</h3>
           <button class="modal-close tap p-2 rounded-lg hover:bg-slate-100">✕</button>
+        </div>
+        <div class="mb-4">
+          <button type="button" id="f-scan" class="tap w-full px-4 py-3 rounded-xl bg-gradient-to-r from-amber-400 to-pink-500 text-white font-semibold shadow-soft" style="min-height:48px">📷 Nährwerte fotografieren</button>
+          <input id="f-scan-file" type="file" accept="image/*" class="file-hidden" tabindex="-1" />
+          <div id="f-scan-status" class="hidden mt-2 text-sm rounded-xl px-3 py-2.5" role="status"></div>
         </div>
         <div class="space-y-3">
           <div>
@@ -2489,6 +2630,55 @@
       onMount: (root) => {
         root.querySelectorAll('.modal-close').forEach(b => b.addEventListener('click', closeModal));
         const unitSel = root.querySelector('#f-unit');
+        const scanBtn = root.querySelector('#f-scan'), scanFile = root.querySelector('#f-scan-file'), scanStatus = root.querySelector('#f-scan-status');
+        function setScanStatus(kind, html) {
+          if (!root.contains(scanStatus)) return;
+          const cls = { loading: 'bg-brand-50 text-brand-700', error: 'bg-rose-50 text-rose-700', ok: 'bg-emerald-50 text-emerald-800' }[kind];
+          scanStatus.className = `mt-2 text-sm rounded-xl px-3 py-2.5 ${cls}`;
+          scanStatus.innerHTML = html;
+        }
+        scanBtn.addEventListener('click', () => {
+          if (!(Storage.get('user.settings.apiKey') || '').trim()) {
+            setScanStatus('error', '🔑 Kein API-Key hinterlegt. Bitte unter <b>Einstellungen → API-Key</b> eintragen, dann erneut versuchen.');
+            showToast('Bitte zuerst API-Key in den Einstellungen eintragen', 'error');
+            return;
+          }
+          scanFile.click();
+        });
+        scanFile.addEventListener('change', async () => {
+          const file = scanFile.files?.[0]; scanFile.value = '';
+          if (!file) return;
+          scanBtn.disabled = true; scanBtn.classList.add('opacity-60');
+          setScanStatus('loading', '<span class="inline-block w-4 h-4 mr-2 align-[-3px] border-2 border-brand-300 border-t-brand-600 rounded-full spin"></span>Analysiere Nährwerttabelle …');
+          try {
+            const b64 = await resizeImageToJpegBase64(file, 1500, 0.85);
+            const r = await analyzeNutritionLabel(b64);
+            if (!root.contains(scanStatus)) return;
+            const filled = [];
+            const put = (id, val) => {
+              if (val === null || val === undefined) return;
+              const el = root.querySelector(id); if (!el) return;
+              el.value = val; filled.push(el);
+            };
+            const nameEl = root.querySelector('#f-name');
+            if (!nameEl.value.trim() && r.name) put('#f-name', r.name);
+            put('#f-kcal', r.kcal !== null ? roundN(r.kcal, 0) : null);
+            put('#f-p', r.protein !== null ? roundN(r.protein, 1) : null);
+            put('#f-c', r.carbs !== null ? roundN(r.carbs, 1) : null);
+            put('#f-f', r.fat !== null ? roundN(r.fat, 1) : null);
+            put('#f-unit', r.unit);
+            unitSel.dispatchEvent(new Event('change'));
+            if (r.serving !== null && r.serving > 0) put('#f-portion', roundN(r.serving, 1));
+            filled.forEach(el => { el.classList.remove('scan-filled'); void el.offsetWidth; el.classList.add('scan-filled'); setTimeout(() => el.classList.remove('scan-filled'), 2600); });
+            setScanStatus('ok', `✅ Werte übernommen. <b>Bitte Werte kurz prüfen</b>, dann auf „Erstellen" tippen.${r.kcalEstimated ? '<br>⚠️ kcal wurden aus den Makros geschätzt (4·P + 4·C + 9·F).' : ''}`);
+          } catch (err) {
+            const msg = err instanceof ScanError ? err.message : 'Unerwarteter Fehler bei der Analyse.';
+            if (!(err instanceof ScanError)) console.error(err);
+            setScanStatus('error', '⚠️ ' + escapeHTML(msg));
+          } finally {
+            scanBtn.disabled = false; scanBtn.classList.remove('opacity-60');
+          }
+        });
         unitSel.addEventListener('change', () => {
           root.querySelector('#f-gpu-wrap').classList.toggle('hidden', unitSel.value !== 'Stück');
         });
@@ -2901,7 +3091,7 @@
       setStatus('JSON exportiert.');
     });
     document.getElementById('exportCsvBtn').addEventListener('click', () => {
-      downloadFile(`lifetracker-${getToday()}.csv`, toCSV(Storage.load()), 'text/csv');
+      downloadFile(`lifetracker-${getToday()}.csv`, toCSV(Storage.exportData()), 'text/csv');
       setStatus('CSV exportiert.');
     });
     document.getElementById('importFile').addEventListener('change', async (e) => {
@@ -2946,7 +3136,7 @@
   }
   document.addEventListener('DOMContentLoaded', init);
 
-  window.LifeTracker = { Storage, Habits, Foods, Meals, Stats, TEMPLATES, MEAL_TYPES, getToday, formatDate, getLast7Days, switchView, fireConfetti, showToast };
+  window.LifeTracker = { Storage, Habits, Foods, Meals, Stats, parseNutritionJSON, resizeImageToJpegBase64, analyzeNutritionLabel, TEMPLATES, MEAL_TYPES, getToday, formatDate, getLast7Days, switchView, fireConfetti, showToast };
   </script>
 </body>
 </html>
