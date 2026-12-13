@@ -422,13 +422,16 @@
         el.textContent = `Version ${APP_VERSION}` + (cache ? ` · ${cache}` : '');
       });
     }
-    showVersion('');
-    if ('caches' in window) {
+    function refreshCacheName() {
+      if (!('caches' in window)) return;
       caches.keys().then(keys => {
         const k = keys.filter(x => x.startsWith('lifetracker-')).sort().pop();
         showVersion(k ? k.replace('lifetracker-', 'Cache ') : 'kein Cache');
       }).catch(() => {});
     }
+    showVersion('');
+    refreshCacheName();
+    if ('serviceWorker' in navigator) navigator.serviceWorker.ready.then(refreshCacheName).catch(() => {});
     try { navigator.storage && navigator.storage.persist && navigator.storage.persist(); } catch (e) {}
 
     if ('serviceWorker' in navigator) {
