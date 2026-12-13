@@ -295,7 +295,7 @@
       </nav>
 
       <div class="mt-auto pt-6 text-xs text-slate-400">
-        <p>Version 0.6 · Schritt 5/6</p>
+        <p data-app-version>Version …</p>
       </div>
     </aside>
 
@@ -384,6 +384,8 @@
             </label>
           </div>
         </div>
+
+        <p data-app-version class="text-center text-xs text-slate-400 mt-6 mb-2">Version …</p>
       </section>
 
     </main>
@@ -408,6 +410,42 @@
 
   <div id="toastContainer" class="fixed top-4 inset-x-0 flex flex-col items-center gap-2 z-[120] pointer-events-none"></div>
   <div id="modalRoot"></div>
+
+  <script>
+  /* ============================================
+     PWA: Version, Service Worker, persistenter Speicher
+     ============================================ */
+  const APP_VERSION = '0.6.1';
+  (function () {
+    function showVersion(cache) {
+      document.querySelectorAll('[data-app-version]').forEach(el => {
+        el.textContent = `Version ${APP_VERSION}` + (cache ? ` · ${cache}` : '');
+      });
+    }
+    showVersion('');
+    if ('caches' in window) {
+      caches.keys().then(keys => {
+        const k = keys.filter(x => x.startsWith('lifetracker-')).sort().pop();
+        showVersion(k ? k.replace('lifetracker-', 'Cache ') : 'kein Cache');
+      }).catch(() => {});
+    }
+    try { navigator.storage && navigator.storage.persist && navigator.storage.persist(); } catch (e) {}
+
+    if ('serviceWorker' in navigator) {
+      const hadController = !!navigator.serviceWorker.controller;
+      let reloaded = false;
+      navigator.serviceWorker.addEventListener('controllerchange', () => {
+        // Nur bei einem Update neu laden, nicht bei der Erstinstallation
+        if (hadController && !reloaded) { reloaded = true; location.reload(); }
+      });
+      window.addEventListener('load', () => {
+        navigator.serviceWorker.register('./sw.js').then(reg => {
+          reg.update().catch(() => {});
+        }).catch(err => console.warn('Service Worker Registrierung fehlgeschlagen:', err));
+      });
+    }
+  })();
+  </script>
 
   <script>
   /* ============================================
